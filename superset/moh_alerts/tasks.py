@@ -548,7 +548,8 @@ def retry_emails(self: Task, delivery_id: int, attempt: int = 1) -> None:  # pyl
 def _evaluate(alert: MohAlert, database: Database) -> list[Any]:
     with database.get_sqla_engine() as engine:
         with engine.connect() as conn:
-            result = conn.execute(text(alert.sql_query))
+            # Sent as written: text() would double each "%" for this driver
+            result = conn.exec_driver_sql(alert.sql_query)
             return [dict(row) for row in result.mappings()]
 
 

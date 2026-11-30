@@ -1,0 +1,131 @@
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing,
+  software distributed under the License is distributed on an
+  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  KIND, either express or implied.  See the License for the
+  specific language governing permissions and limitations
+  under the License.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AHEAD Ethiopia 2025 — MoH Analytics Portal</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100vh;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+                   Helvetica, Arial, sans-serif;
+    }
+
+    header.topbar {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 12px 24px;
+      height: 60px;
+      box-sizing: border-box;
+      border-bottom: 1px solid #d6e3ff;
+      background: #ffffff;
+    }
+    header.topbar img.logo {
+      height: 36px;
+      width: auto;
+    }
+    header.topbar .title {
+      font-weight: 600;
+      color: #0a2540;
+      font-size: 1.1rem;
+    }
+    header.topbar .back {
+      margin-left: auto;
+      color: #1a5cff;
+      text-decoration: none;
+      font-weight: 500;
+      font-size: 0.95rem;
+    }
+    header.topbar .back:hover { text-decoration: underline; }
+
+    iframe.app-frame {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+
+    .placeholder {
+      padding: 40px 24px;
+      max-width: 720px;
+      margin: 0 auto;
+      color: #0a2540;
+    }
+    .placeholder code {
+      background: #eef4ff;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .iframe-container {
+      width: 100%;
+      height: calc(100vh - 60px);
+    }
+
+    /* Embedded in a dashboard tab: no header, frame fills the page. */
+    body.embedded .iframe-container {
+      height: 100vh;
+    }
+
+    @media (max-width: 640px) {
+      header.topbar { padding: 10px 14px; height: 52px; }
+      header.topbar img.logo { height: 28px; }
+      header.topbar .title { font-size: 0.95rem; }
+      header.topbar .back { font-size: 0.85rem; }
+      .iframe-container { height: calc(100vh - 52px); }
+      .placeholder { padding: 24px 16px; }
+    }
+  </style>
+</head>
+<body{% if embedded %} class="embedded"{% endif %}>
+
+{% if not embedded %}
+<header class="topbar">
+  <img class="logo" src="/moh-static/logomohnewww.png" alt="Ministry of Health">
+  <span class="title">AHEAD Ethiopia 2025</span>
+  <a class="back" href="/superset/dashboard/3/">← Back to portal</a>
+</header>
+{% endif %}
+
+{% if iframe_url %}
+<div class="iframe-container">
+  <iframe
+    class="app-frame"
+    src="{{ iframe_url }}"
+    referrerpolicy="strict-origin-when-cross-origin"
+    title="AHEAD Ethiopia 2025"
+  ></iframe>
+</div>
+{% else %}
+  <div class="placeholder">
+    <h2>AHEAD Ethiopia dashboard not configured</h2>
+    <p>To show the AHEAD Ethiopia dashboard here, set
+       <code>AHEAD_DASHBOARD_IFRAME_URL</code> in <code>superset_config.py</code>
+       (or as an environment variable) and restart Superset.</p>
+    <pre><code>export AHEAD_DASHBOARD_IFRAME_URL=https://yoshitok.shinyapps.io/AHEAD_Ethiopia_2025/?view=country</code></pre>
+  </div>
+{% endif %}
+
+</body>
+</html>

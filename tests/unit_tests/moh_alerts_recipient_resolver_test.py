@@ -333,7 +333,9 @@ def test_scheduled_runs_and_retries_apply_the_alert_setting(
 def test_test_button_applies_the_alert_setting(
     monkeypatch: pytest.MonkeyPatch, html_extra: str | None, expected: int
 ) -> None:
-    alert = SimpleNamespace(id=5, database_id=1, html_extra=html_extra, sql_query="x")
+    alert = SimpleNamespace(
+        id=5, database_id=1, html_extra=html_extra, sql_query=PERCENT_SQL
+    )
     session = SimpleNamespace(
         get=lambda model, alert_id: alert,
         query=lambda model: SimpleNamespace(all=lambda: []),
@@ -342,7 +344,8 @@ def test_test_button_applies_the_alert_setting(
     rendered: dict[str, Any] = {}
 
     class _AlertDatabase(_Database):
-        def execute(self, statement: Any, params: Any = None) -> _Result:
+        def exec_driver_sql(self, statement: str) -> _Result:
+            captured["sql"] = statement
             return _Result([{"org_unit_id": HOSP1}])
 
     def fake_resolve(*args: Any, **kwargs: Any) -> tuple[dict[str, Any], int]:
@@ -365,4 +368,23 @@ def test_test_button_applies_the_alert_setting(
         views.test(alert.id)
     assert "error" not in rendered["test"], rendered["test"]
     assert captured["min_level"] == expected
+    assert captured["sql"] == PERCENT_SQL
     assert rendered["test"]["recipients"] == {"city_user": 1}
+
+
+PERCENT_SQL = "SELECT 'x' AS org_unit_id, '3%' AS `Target`, 1.5 AS `Rate (%)`"
+
+
+def test_alert_sql_is_sent_exactly_as_written() -> None:
+    """A "%" in the alert SQL must reach the database unchanged."""
+    sent: list[str] = []
+
+    class _AlertDatabase(_Database):
+        def exec_driver_sql(self, statement: str) -> _Result:
+            sent.append(statement)
+            return _Result([{"org_unit_id": "x", "Target": "3%", "Rate (%)": 1.5}])
+
+    alert = SimpleNamespace(sql_query=PERCENT_SQL)
+    rows = tasks._evaluate(alert, _AlertDatabase())  # type: ignore[arg-type]
+    assert sent == [PERCENT_SQL]
+    assert rows == [{"org_unit_id": "x", "Target": "3%", "Rate (%)": 1.5}]

@@ -70,6 +70,7 @@ import {
   migrateChartCustomization,
 } from 'src/dashboard/util/migrateChartCustomization';
 import { CHART_TYPE } from 'src/dashboard/util/componentTypes';
+import { getExternalDashboardTabUrl } from 'src/dashboard/util/externalDashboardTabs';
 import { NATIVE_FILTER_DIVIDER_PREFIX } from '../nativeFilters/FiltersConfigModal/utils';
 import { selectFilterConfiguration } from '../nativeFilters/state';
 import { getRootLevelTabsComponent } from './utils';
@@ -347,17 +348,12 @@ const DashboardContainer: FC<DashboardContainerProps> = ({ topLevelTabs }) => {
     ({ width }: { width: number }) => {
       const tabItems = childIds.map((id, index) => {
         const gridComponent = dashboardLayout[id];
-        const tabLabel = gridComponent?.meta?.text?.trim().toLowerCase() ?? '';
-        // On dashboard 8, the top-level "Systems monitoring" and "PHC"
-        // tabs embed external dashboards instead of rendering their own charts.
-        const isSystemsMonitoringTab =
-          dashboardInfo.id === 8 && tabLabel === 'digital systems monitoring';
-        const isPhcTab = dashboardInfo.id === 8 && tabLabel === 'phc';
-        const externalDashboardUrl = isSystemsMonitoringTab
-          ? 'https://system.dhis.et'
-          : isPhcTab
-            ? 'https://public.tableau.com/views/PHCDashboard2026/EthiopiaPHCDashboard2026?:embed=y&:showVizHome=no'
-            : null;
+        // Some top-level tabs (e.g. "PHC" on dashboard 8) embed an external
+        // dashboard instead of rendering their own charts.
+        const externalDashboardUrl = getExternalDashboardTabUrl(
+          dashboardInfo.id,
+          gridComponent?.meta?.text,
+        );
         return {
           key: index === 0 ? DASHBOARD_GRID_ID : index.toString(),
           label: null,

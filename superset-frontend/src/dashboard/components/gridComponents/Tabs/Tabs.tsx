@@ -27,7 +27,7 @@ import {
 import { usePrevious } from '@superset-ui/core';
 import { useTheme, styled } from '@apache-superset/core/theme';
 import { t } from '@apache-superset/core/translation';
-import { useSelector } from 'react-redux';
+import { shallowEqual, useSelector } from 'react-redux';
 import { Icons } from '@superset-ui/core/components/Icons';
 import { LOG_ACTIONS_SELECT_DASHBOARD_TAB } from 'src/logger/LogUtils';
 import { Modal } from '@superset-ui/core/components';
@@ -38,6 +38,7 @@ import findTabIndexByComponentId from '../../../util/findTabIndexByComponentId';
 import getDirectPathToTabIndex from '../../../util/getDirectPathToTabIndex';
 import getLeafComponentIdFromPath from '../../../util/getLeafComponentIdFromPath';
 import { NEW_TAB_ID } from '../../../util/constants';
+import { getExternalDashboardTabUrl } from '../../../util/externalDashboardTabs';
 import { RENDER_TAB, RENDER_TAB_CONTENT } from '../Tab';
 import { TABS_TYPE, TAB_TYPE } from '../../../util/componentTypes';
 import TabsRenderer from '../TabsRenderer';
@@ -130,6 +131,14 @@ const Tabs = (props: TabsProps): ReactElement => {
   );
   const nativeFiltersBarOpen = useSelector(
     (state: RootState) => state.dashboardState.nativeFiltersBarOpen ?? false,
+  );
+  // Tab titles, used to find tabs that show an external dashboard
+  const tabTitles = useSelector(
+    (state: RootState) =>
+      props.component.children.map(
+        tabId => state.dashboardLayout.present[tabId]?.meta?.text,
+      ),
+    shallowEqual,
   );
 
   const { tabIndex: initTabIndex, activeKey: initActiveKey } = useMemo(() => {
@@ -457,62 +466,83 @@ const Tabs = (props: TabsProps): ReactElement => {
   // Extract tab items creation logic into a memoized value (not a hook inside hook)
   const tabItems = useMemo(
     () =>
-      tabIds.map((tabId, tabIndex) => ({
-        key: tabId,
-        label: (
-          <>
-            {showDropIndicators(tabIndex).left && (
-              <DropIndicator className="drop-indicator-left" pos="left" />
-            )}
+      tabIds.map((tabId, tabIndex) => {
+        // Outside edit mode, some tabs (e.g. "AHEAD" on dashboard 3) show an
+        // external dashboard instead of their own charts.
+        const externalDashboardUrl = editMode
+          ? null
+          : getExternalDashboardTabUrl(props.dashboardId, tabTitles[tabIndex]);
+        return {
+          key: tabId,
+          label: (
+            <>
+              {showDropIndicators(tabIndex).left && (
+                <DropIndicator className="drop-indicator-left" pos="left" />
+              )}
+              <DashboardComponent
+                id={tabId}
+                parentId={tabsComponent.id}
+                depth={depth}
+                index={tabIndex}
+                renderType={RENDER_TAB}
+                availableColumnCount={availableColumnCount}
+                columnWidth={columnWidth}
+                onDropOnTab={handleDropOnTab}
+                onDropPositionChange={handleGetDropPosition}
+                onHoverTab={() => handleClickTab(tabIndex)}
+                isFocused={activeKey === tabId}
+                isHighlighted={
+                  activeKey !== tabId && tabsToHighlight?.includes(tabId)
+                }
+                onTabTitleEditingChange={handleTabTitleEditingChange}
+                responsiveLayout={responsiveLayout}
+              />
+            </>
+          ),
+          closeIcon: (
+            <CloseIconWithDropIndicator
+              role="button"
+              tabIndex={tabIndex}
+              showDropIndicators={showDropIndicators(tabIndex)}
+            />
+          ),
+          children: !renderTabContent ? undefined : externalDashboardUrl ? (
+            <iframe
+              title={tabTitles[tabIndex] ?? 'Embedded dashboard'}
+              src={externalDashboardUrl}
+              style={{
+                width: '100%',
+                height: '100%',
+                minHeight: '80vh',
+                border: 0,
+              }}
+            />
+          ) : (
             <DashboardComponent
               id={tabId}
               parentId={tabsComponent.id}
-              depth={depth}
+              depth={depth} // see isValidChild.js for why tabs don't increment child depth
               index={tabIndex}
-              renderType={RENDER_TAB}
+              renderType={RENDER_TAB_CONTENT}
               availableColumnCount={availableColumnCount}
               columnWidth={columnWidth}
+              onResizeStart={onResizeStart}
+              onResize={onResize}
+              onResizeStop={onResizeStop}
               onDropOnTab={handleDropOnTab}
-              onDropPositionChange={handleGetDropPosition}
-              onHoverTab={() => handleClickTab(tabIndex)}
-              isFocused={activeKey === tabId}
-              isHighlighted={
-                activeKey !== tabId && tabsToHighlight?.includes(tabId)
+              isComponentVisible={
+                selectedTabIndex === tabIndex && isCurrentTabVisible
               }
-              onTabTitleEditingChange={handleTabTitleEditingChange}
               responsiveLayout={responsiveLayout}
             />
-          </>
-        ),
-        closeIcon: (
-          <CloseIconWithDropIndicator
-            role="button"
-            tabIndex={tabIndex}
-            showDropIndicators={showDropIndicators(tabIndex)}
-          />
-        ),
-        children: renderTabContent ? (
-          <DashboardComponent
-            id={tabId}
-            parentId={tabsComponent.id}
-            depth={depth} // see isValidChild.js for why tabs don't increment child depth
-            index={tabIndex}
-            renderType={RENDER_TAB_CONTENT}
-            availableColumnCount={availableColumnCount}
-            columnWidth={columnWidth}
-            onResizeStart={onResizeStart}
-            onResize={onResize}
-            onResizeStop={onResizeStop}
-            onDropOnTab={handleDropOnTab}
-            isComponentVisible={
-              selectedTabIndex === tabIndex && isCurrentTabVisible
-            }
-            responsiveLayout={responsiveLayout}
-          />
-        ) : undefined,
-      })),
+          ),
+        };
+      }),
     [
       tabIds,
+      tabTitles,
+      editMode,
+      props.dashboardId,
       showDropIndicators,
       tabsComponent.id,
       depth,

@@ -32,7 +32,6 @@ from typing import Any, TYPE_CHECKING
 
 from flask import Blueprint, current_app, redirect, render_template, request, url_for
 from flask_login import current_user
-from sqlalchemy import text
 
 from superset.moh_alerts.connection import get_moh_database
 from superset.moh_alerts.email_renderer import ABOUT_DATA_FIELDS
@@ -207,7 +206,10 @@ def test(alert_id: int):
         database = get_moh_database(alert.database_id)
         with database.get_sqla_engine() as engine:
             with engine.connect() as conn:
-                rows = [dict(r) for r in conn.execute(text(alert.sql_query)).mappings()]
+                # Sent as written, matching scheduled runs (no "%" doubling)
+                rows = [
+                    dict(r) for r in conn.exec_driver_sql(alert.sql_query).mappings()
+                ]
         valid = [r for r in rows if r.get("org_unit_id")]
         seen = {}
         for r in valid:
