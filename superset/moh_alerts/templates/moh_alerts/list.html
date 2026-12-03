@@ -36,7 +36,12 @@
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center">
         <h1 style="margin:0">MoH Alerts</h1>
-        <a class="btn" href="{{ url_for('moh_alerts.upsert') }}">+ New alert</a>
+        <div>
+          <a class="btn ghost" href="{{ url_for('moh_alerts.export_alerts_xlsx') }}">Export Excel</a>
+          <a class="btn ghost" href="{{ url_for('moh_alerts.export_alerts') }}">Export CSV</a>
+          <a class="btn ghost" href="{{ url_for('moh_alerts.import_csv') }}">Import Excel / CSV</a>
+          <a class="btn" href="{{ url_for('moh_alerts.upsert') }}">+ New alert</a>
+        </div>
       </div>
       <table>
         <thead>

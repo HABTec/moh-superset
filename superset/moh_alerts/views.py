@@ -27,12 +27,24 @@ inside functions via the ``_load_*`` helpers.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 from typing import Any, TYPE_CHECKING
 
-from flask import Blueprint, current_app, redirect, render_template, request, url_for
+from flask import (
+    Blueprint,
+    current_app,
+    redirect,
+    render_template,
+    request,
+    Response,
+    url_for,
+)
+from flask.typing import ResponseReturnValue
 from flask_login import current_user
 
+from superset.moh_alerts import csv_import
 from superset.moh_alerts.connection import get_moh_database
 from superset.moh_alerts.email_renderer import ABOUT_DATA_FIELDS
 from superset.moh_alerts.recipient_resolver import min_recipient_level
@@ -51,13 +63,13 @@ moh_alerts_bp = Blueprint(
 )
 
 
-def _load_db():
+def _load_db() -> Any:
     from superset.extensions import db  # pylint: disable=import-outside-toplevel
 
     return db
 
 
-def _load_models():
+def _load_models() -> Any:
     from superset.models.moh_alert import (  # pylint: disable=import-outside-toplevel
         MohAlert,
         MohAlertDelivery,
@@ -67,19 +79,19 @@ def _load_models():
     return MohAlert, MohAlertDelivery, MohAlertDeliveryRecipient
 
 
-def _load_database_model():
+def _load_database_model() -> Any:
     from superset.models.core import Database  # pylint: disable=import-outside-toplevel
 
     return Database
 
 
-def _load_resolve():
+def _load_resolve() -> Any:
     from superset.moh_alerts.recipient_resolver import resolve  # noqa: PLC0415
 
     return resolve
 
 
-def _load_execute():
+def _load_execute() -> Any:
     from superset.moh_alerts.tasks import execute  # noqa: PLC0415
 
     return execute
@@ -91,7 +103,7 @@ def _require_admin() -> bool:
     return current_app.appbuilder.sm.is_admin()
 
 
-def _denied():
+def _denied() -> Any:
     if not getattr(current_user, "is_authenticated", False):
         return redirect("/login/")
     return render_template("moh_alerts/denied.html"), 403
@@ -257,3 +269,188 @@ def deliveries(alert_id: int):
         .all()
     )
     return render_template("moh_alerts/deliveries.html", alert=alert, rows=rows)
+
+
+def _import_lookups(rows: list[tuple[int, dict[str, str]]]) -> csv_import.Lookups:
+    """Gather what the CSV check needs: alerts, databases, dashboards, users
+    and, when the warehouse answers, which regions and indicators have data."""
+    from superset.models.dashboard import Dashboard  # noqa: PLC0415
+
+    db = _load_db()
+    alert_model, _, _ = _load_models()
+    database_ids = {d.id for d in db.session.query(_load_database_model()).all()}
+    default_db = (
+        1 if 1 in database_ids else (min(database_ids) if database_ids else None)
+    )
+    user_model = current_app.appbuilder.sm.user_model
+    lookups = csv_import.Lookups(
+        existing={a.name.strip(): a for a in db.session.query(alert_model).all()},
+        database_ids=database_ids,
+        default_database_id=default_db,
+        dashboard_ids={d_id for (d_id,) in db.session.query(Dashboard.id).all()},
+        users={u.username: u.id for u in db.session.query(user_model).all()},
+    )
+
+    indicator_ids = sorted(
+        {
+            row.get("indicator_id", "").strip()
+            for _, row in rows
+            if csv_import.alert_templates.INDICATOR_RE.match(
+                row.get("indicator_id", "").strip()
+            )
+        }
+    )
+    if default_db is None or not any(row.get("template") for _, row in rows):
+        return lookups
+    data_table = csv_import.alert_templates.DATA_TABLE
+    try:
+        database: Any = get_moh_database(default_db)
+        with database.get_sqla_engine() as engine, engine.connect() as conn:
+            lookups.regions = {
+                str(r[0])
+                for r in conn.exec_driver_sql(
+                    f"SELECT DISTINCT region FROM {data_table}"  # noqa: S608
+                )
+            }
+            if indicator_ids:
+                # ids are checked against ^[A-Za-z0-9]{11}$ above
+                id_list = ", ".join(f"'{i}'" for i in indicator_ids)
+                lookups.indicators = {
+                    (str(r[0]), str(r[1]))
+                    for r in conn.exec_driver_sql(
+                        f"SELECT region, indicator_id FROM {data_table} "  # noqa: S608
+                        f"WHERE indicator_id IN ({id_list}) "
+                        "GROUP BY region, indicator_id"
+                    )
+                }
+    except Exception:  # pylint: disable=broad-except
+        logger.warning("moh alert import: data check skipped", exc_info=True)
+        lookups.regions = None
+        lookups.indicators = None
+    return lookups
+
+
+def _test_rows(rows: list[csv_import.ImportRow]) -> None:
+    """Run each valid row's SQL and note how many units it would flag now."""
+    for item in rows:
+        if not item.ok:
+            continue
+        try:
+            database: Any = get_moh_database(item.values["database_id"])
+            with database.get_sqla_engine() as engine, engine.connect() as conn:
+                found = conn.exec_driver_sql(item.values["sql_query"]).fetchall()
+            item.test_result = f"{len(found)} unit(s) flagged now"
+        except Exception as ex:  # pylint: disable=broad-except
+            item.errors.append(f"SQL failed: {type(ex).__name__}: {ex}"[:500])
+
+
+def _import_upload() -> bytes | str:
+    """The uploaded file, or the file the preview sent back on confirm."""
+    upload = request.files.get("file")
+    if upload and upload.filename:
+        return upload.read()
+    if request.form.get("xlsx_b64"):
+        # The confirm step sends an uploaded Excel file back as base64.
+        try:
+            return base64.b64decode(request.form["xlsx_b64"], validate=True)
+        except (binascii.Error, ValueError):
+            return b""
+    return request.form.get("csv_text", "")
+
+
+@moh_alerts_bp.route("/import", methods=["GET", "POST"])
+def import_csv() -> ResponseReturnValue:
+    """Upload Excel or CSV, preview what each row will do, then confirm to save."""
+    if not _require_admin():
+        return _denied()
+    context: dict[str, Any] = {
+        "rows": None,
+        "csv_text": "",
+        "xlsx_b64": "",
+        "error": None,
+        "saved": None,
+        "templates": csv_import.alert_templates.TEMPLATE_NAMES,
+        "scopes": csv_import.alert_templates.SCOPES,
+        "columns": csv_import.ALL_COLUMNS,
+    }
+    if request.method == "GET":
+        return render_template("moh_alerts/import.html", **context)
+
+    raw = _import_upload()
+    try:
+        parsed = csv_import.read_upload(raw)
+    except csv_import.CsvFileError as ex:
+        context["error"] = str(ex)
+        return render_template("moh_alerts/import.html", **context)
+
+    rows = csv_import.check_rows(parsed, _import_lookups(parsed))
+    if request.form.get("test_queries"):
+        _test_rows(rows)
+    context["rows"] = rows
+    if csv_import.is_xlsx(raw) and isinstance(raw, bytes):
+        context["xlsx_b64"] = base64.b64encode(raw).decode("ascii")
+    else:
+        context["csv_text"] = raw.decode("utf-8-sig") if isinstance(raw, bytes) else raw
+
+    if request.form.get("action") == "confirm":
+        if any(not r.ok for r in rows):
+            context["error"] = "Nothing was saved: fix the rows with errors first."
+        else:
+            alert_model, _, _ = _load_models()
+            context["saved"] = csv_import.save_rows(
+                rows, _load_db().session, alert_model
+            )
+            logger.info("moh alert import saved %s alert(s)", context["saved"])
+    return render_template("moh_alerts/import.html", **context)
+
+
+@moh_alerts_bp.route("/import/sample.csv")
+def import_sample() -> ResponseReturnValue:
+    if not _require_admin():
+        return _denied()
+    return Response(
+        csv_import.sample_csv(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=moh_alerts_sample.csv"},
+    )
+
+
+@moh_alerts_bp.route("/import/sample.xlsx")
+def import_sample_xlsx() -> ResponseReturnValue:
+    if not _require_admin():
+        return _denied()
+    return Response(
+        csv_import.sample_xlsx(),
+        mimetype=csv_import.XLSX_MIMETYPE,
+        headers={"Content-Disposition": "attachment; filename=moh_alerts_sample.xlsx"},
+    )
+
+
+@moh_alerts_bp.route("/export.xlsx")
+def export_alerts_xlsx() -> ResponseReturnValue:
+    if not _require_admin():
+        return _denied()
+    alert_model, _, _ = _load_models()
+    alerts = _load_db().session.query(alert_model).order_by(alert_model.id).all()
+    try:
+        data = csv_import.export_xlsx(alerts)
+    except csv_import.CsvFileError as ex:
+        return Response(str(ex), status=422, mimetype="text/plain")
+    return Response(
+        data,
+        mimetype=csv_import.XLSX_MIMETYPE,
+        headers={"Content-Disposition": "attachment; filename=moh_alerts.xlsx"},
+    )
+
+
+@moh_alerts_bp.route("/export.csv")
+def export_alerts() -> ResponseReturnValue:
+    if not _require_admin():
+        return _denied()
+    alert_model, _, _ = _load_models()
+    alerts = _load_db().session.query(alert_model).order_by(alert_model.id).all()
+    return Response(
+        "\ufeff" + csv_import.export_csv(alerts),
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=moh_alerts.csv"},
+    )
