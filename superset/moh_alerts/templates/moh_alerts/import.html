@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Import alerts — MoH Alerts</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #f4f6fb; color: #222; }
+    .wrap { max-width: 1100px; margin: 24px auto; padding: 0 16px; }
+    .card { background: #fff; border: 1px solid #e3e6ef; border-radius: 10px; padding: 18px; margin-bottom: 18px; }
+    h1 { color: #12346b; margin: 12px 0 8px; }
+    h2 { color: #12346b; margin: 0 0 12px; font-size: 18px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eef0f5; vertical-align: top; }
+    th { background: #eef2f8; color: #12346b; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+    .ok { background: #e6f6e6; color: #1a7f37; }
+    .bad { background: #fdecea; color: #c62828; }
+    .run { background: #e3f0ff; color: #1a5cff; }
+    .skip { background: #f3f4f6; color: #555; }
+    .btn { display: inline-block; padding: 8px 14px; border: 0; border-radius: 6px;
+           background: #1a5cff; color: #fff; cursor: pointer; font-size: 13px; text-decoration: none; }
+    .btn.ghost { background: #eef2f8; color: #1a5cff; }
+    .btn[disabled] { background: #b8c2d6; cursor: not-allowed; }
+    .muted { color: #777; font-size: 12px; }
+    .msg { padding: 10px 12px; border-radius: 8px; margin-bottom: 14px; }
+    .msg.bad { background: #fdecea; color: #c62828; }
+    .msg.ok { background: #e6f6e6; color: #1a7f37; }
+    pre { background: #f6f8fc; padding: 10px; border-radius: 6px; overflow: auto; font-size: 12px; white-space: pre; }
+    code { font-size: 12px; }
+    ul { margin: 4px 0; padding-left: 18px; }
+    summary { cursor: pointer; color: #1a5cff; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <a href="{{ url_for('moh_alerts.list_alerts') }}">&larr; Back to alerts</a>
+      <h1>Import alerts from Excel or CSV</h1>
+      <p class="muted">
+        Upload an Excel file (.xlsx) or a CSV file. One row per alert, with the same fields as the alert form. Instead of writing
+        the SQL, a row can name a <b>template</b>; the SQL is then written for you when
+        the file is imported. A row whose <code>name</code> matches an existing alert
+        updates that alert; other rows create new alerts. Nothing is saved until you
+        click <b>Confirm</b>, and nothing is saved if any row has an error.
+      </p>
+      <p>
+        Sample:
+        <a class="btn ghost" href="{{ url_for('moh_alerts.import_sample_xlsx') }}">Excel</a>
+        <a class="btn ghost" href="{{ url_for('moh_alerts.import_sample') }}">CSV</a>
+        &nbsp; Existing alerts:
+        <a class="btn ghost" href="{{ url_for('moh_alerts.export_alerts_xlsx') }}">Excel</a>
+        <a class="btn ghost" href="{{ url_for('moh_alerts.export_alerts') }}">CSV</a>
+      </p>
+
+      {% if error %}<div class="msg bad">{{ error }}</div>{% endif %}
+      {% if saved is not none %}
+        <div class="msg ok">Saved {{ saved }} alert(s).
+          <a href="{{ url_for('moh_alerts.list_alerts') }}">Open the alert list</a> to test and enable them.</div>
+      {% endif %}
+
+      <form method="post" enctype="multipart/form-data">
+        {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+        <input type="hidden" name="action" value="preview">
+        <input type="file" name="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+        <label style="margin-left:12px"><input type="checkbox" name="test_queries" value="1">
+          Also run each query now (slower)</label>
+        <button class="btn" type="submit" style="margin-left:12px">Preview</button>
+      </form>
+    </div>
+
+    {% if rows %}
+    {% set bad = rows | rejectattr('ok') | list %}
+    <div class="card">
+      <h2>Preview: {{ rows | length }} row(s)
+        {% if bad %}<span class="badge bad">{{ bad | length }} with errors</span>{% endif %}</h2>
+      <table>
+        <thead>
+          <tr><th>Line</th><th>Name</th><th>Action</th><th>Template</th><th>Details</th></tr>
+        </thead>
+        <tbody>
+          {% for r in rows %}
+          <tr>
+            <td>{{ r.line }}</td>
+            <td>{{ r.name }}</td>
+            <td>
+              {% if not r.ok %}<span class="badge bad">error</span>
+              {% elif r.action == 'create' %}<span class="badge ok">create</span>
+              {% elif r.action == 'update' %}<span class="badge run">update</span>
+              {% else %}<span class="badge skip">unchanged</span>{% endif %}
+            </td>
+            <td>{{ r.template or 'own SQL' }}</td>
+            <td>
+              {% if r.errors %}<ul>{% for e in r.errors %}<li style="color:#c62828">{{ e }}</li>{% endfor %}</ul>{% endif %}
+              {% if r.changes %}<div class="muted">Changes: {{ r.changes | join(', ') }}</div>{% endif %}
+              {% if r.test_result %}<div>{{ r.test_result }}</div>{% endif %}
+              {% if r.values.sql_query %}
+              <details><summary>Show SQL</summary><pre>{{ r.values.sql_query }}</pre></details>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+
+      <form method="post" style="margin-top:14px">
+        {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+        <input type="hidden" name="action" value="confirm">
+        <textarea name="csv_text" hidden>{{ csv_text }}</textarea>
+        <input type="hidden" name="xlsx_b64" value="{{ xlsx_b64 }}">
+        <button class="btn" type="submit" {% if bad or saved is not none %}disabled{% endif %}>
+          Confirm and save {{ rows | rejectattr('action', 'equalto', 'unchanged') | list | length }} alert(s)</button>
+        {% if bad %}<span class="muted">Fix the errors in the file and preview it again.</span>{% endif %}
+      </form>
+    </div>
+    {% endif %}
+
+    <div class="card">
+      <h2>Columns</h2>
+      <p class="muted">In Excel the alerts go on a sheet named <b>Alerts</b> (or the first sheet), with these
+        column names in row 1.
+        Empty cells use the default (new alert) or keep the current value (existing alert).
+        Write <code>-</code> to clear an optional text field.</p>
+      <table>
+        <tr><th>Column</th><th>Meaning</th></tr>
+        <tr><td><code>name</code></td><td>Required. Matches existing alerts.</td></tr>
+        <tr><td><code>enabled</code></td><td>yes / no. New alerts are <b>disabled</b> unless this says yes.</td></tr>
+        <tr><td><code>database_id</code>, <code>crontab</code>, <code>timezone</code>, <code>grace_period</code>,
+          <code>working_timeout</code>, <code>dashboard_id</code>, <code>subject_template</code>, <code>description</code></td>
+          <td>Same as the form. Defaults: database 1, <code>0 8 20 * *</code>, Africa/Addis_Ababa, 14400, 120.</td></tr>
+        <tr><td><code>message</code>, <code>formula</code>, <code>threshold</code>, <code>data_source</code>, <code>time_range</code></td>
+          <td>Email texts, same as the form. A template fills message, threshold, data source and time range if empty.</td></tr>
+        <tr><td><code>min_recipient_level</code>, <code>owner_username</code>, <code>html_extra</code></td>
+          <td>Recipient level (default 2 with a template), alert owner, extra JSON settings.</td></tr>
+        <tr><td><code>sql_query</code></td><td>Your own SQL. Use this <b>or</b> a template.</td></tr>
+        <tr><td><code>template</code></td><td>{{ templates | join(', ') }}</td></tr>
+        <tr><td><code>region</code>, <code>region_short</code></td>
+          <td>Region as in the data (e.g. <code>Sidama Region</code>); short name for the email subject.</td></tr>
+        <tr><td><code>indicator_id</code>, <code>indicator_title</code></td><td>DHIS2 indicator id and the name used in the email.</td></tr>
+        <tr><td><code>threshold_value</code></td><td>Limit for below_target, above_limit and region_latest.</td></tr>
+        <tr><td><code>lo</code>, <code>hi</code></td><td>band: alert at or below lo (under plan) or at or above hi (outlier).</td></tr>
+        <tr><td><code>direction</code></td><td>region_latest: below or above.</td></tr>
+        <tr><td><code>scope</code></td><td>
+          {% for key, spec in scopes.items() %}<code>{{ key }}</code> = {{ spec[1] }}{% if not loop.last %}; {% endif %}{% endfor %}
+        </td></tr>
+        <tr><td><code>include_zero</code></td><td>yes to alert on units that report 0 (default no: 0 is usually a missing report).</td></tr>
+        <tr><td><code>reporting_level</code></td><td>Org-unit level used to pick the latest complete month (default 4).</td></tr>
+      </table>
+    </div>
+  </div>
+</body>
+</html>
